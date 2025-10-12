@@ -4,6 +4,8 @@ var current_channel = 0;
 
 var is_uploading = false;
 
+var msg_cache = new Map()
+
 var socket = io({
     auth: {
         nick: NICK,
@@ -76,6 +78,7 @@ socket.on("msg_deliver", async (msg) => {
 
 socket.on("msg_delete", async (json) => {
     document.querySelector(`#rendered-msg-${json["id"]}`).remove()
+    msg_cache.delete(int(json["id"]))
 })
 
 async function refresh_channels() {
@@ -189,6 +192,49 @@ async function switch_channel(channel_id) {
     await load_more();
     await refresh_fellows();
     msgbox.scrollTop = msgbox.scrollHeight;
+}
+
+async function get_msg(id) {
+    var resp = await fetch(`/message/${id}`, {
+        headers: {
+            Authorization: makeAuth(),
+        },
+    });
+    if (!resp.ok) {
+        return null;
+    }
+    var msg = await resp.json()
+    return msg;
+}
+
+async function show_ref(self, id) {
+    var rendered = msg_cache.get(id)
+    var box = document.createElement("div")
+    box.classList.add("ref-popup")
+    box.id = `ref-box-${id}`
+    box.innerHTML = "Loading..."
+    if (!rendered) {
+        var msg = await get_msg(id)
+        rendered = await render_msg(msg)
+        msg_cache.set(id, rendered)
+    }
+    rendered.style = "margin: 0"
+    box.innerHTML = ""
+    box.appendChild(rendered)
+    self.appendChild(box)
+
+    const msgbox = document.getElementById("msgbox");
+    const r1 = box.getBoundingClientRect();
+    const r2 = msgbox.getBoundingClientRect();
+    if (r1.bottom > r2.bottom) {
+        box.classList.add("flip");
+    } else {
+        box.classList.remove("flip");
+    }
+}
+
+async function hide_ref(self, id) {
+    self.innerHTML = `${id}`
 }
 
 async function load_more(count = 15) {

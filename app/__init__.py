@@ -69,10 +69,11 @@ def create_app(config=None) -> tuple[Flask, SocketIO]:
         init_db(app.config['db']['path'])
 
     def gc():
+        timeout = int(app.config['app']['timeout'] / 2000)
         while True:
             with app.app_context():
                 garbage_collect()
-            socketio.sleep(6)
+            socketio.sleep(timeout)
 
     socketio.start_background_task(gc)
 

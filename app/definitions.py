@@ -48,7 +48,7 @@ CONFIG_DEFAULT = {
     },
     'custom': {
         'title': 'The YACS',
-        'motd': 'Heya!',
+        'motd': 'This is MOTD.',
         'emoticons': ['(*ﾟ∇ﾟ)'],
     },
     'res': {

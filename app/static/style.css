@@ -78,6 +78,32 @@ code {
     z-index: -1;
 }
 
-#attachment + label {
-    cursor: pointer;
+.reference {
+    position: relative;
+    color: green;
+    cursor: help; 
+    text-decoration: underline dotted #888;
+}
+
+.reference::before {
+    content: ">>";
+}
+
+.reference .ref-popup {
+    position: absolute;
+    background-color: black;
+    color: white;
+    top: 1.2em;
+    left: 0;
+    width: max-content;
+    max-height: fit-content;
+    padding: 0.5em;
+    z-index: 3;
+    max-width: 60ch;
+    box-shadow: 3px 3px 0 rgba(0,0,0,.5);
+}
+
+.reference .ref-popup.flip {
+    top: auto;
+    bottom: 1.2em;
 }

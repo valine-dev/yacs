@@ -28,9 +28,19 @@ routes = Blueprint('routes', __name__)
 candidates: OrderedDict = OrderedDict()
 online = dict()
 
+# init parser
+parser = bbcode.Parser()
+
 
 # --- HELPER FUNCTIONS ---
 
+def render_ref(tag_name, value, options, parent, context):
+    ref_id = options.get('ref')
+    if ref_id is not None:
+        return f'<span id="ref-{ref_id}" class="reference" onmouseover="show_ref(this, {ref_id})" onmouseout="hide_ref(this, {ref_id})">{ref_id}</span>'
+    return ''
+
+parser.add_formatter('ref', render_ref, standalone=True)
 
 def get_channel_member(channel_id: int):
     resp = []
@@ -393,6 +403,33 @@ def get_messages(channel_id, count, offset):
         resp.append(msg)
     return resp
 
+@routes.route('/message/<int:id>')
+@login_required
+def get_message(id: int):
+    conn = get_db()
+    cur = conn.execute('SELECT * FROM CHAT WHERE ID=? AND IS_DELETED=0', (id,))
+    msg = cur.fetchone()
+    if not msg:
+        return Response(status=404)
+    cur = conn.execute('SELECT ADMIN_ONLY FROM CHANNEL WHERE ID=(SELECT CHANNEL_ID FROM CHAT WHERE ID=?)', (id,))
+    priv = cur.fetchone()[0]
+    user = online.get(g.get('nick', None))
+    if user is None:
+        return Response('Not really possible????', status=403)
+    if priv > user['is_admin']:
+        return Response(status=403)
+    cur = conn.execute('SELECT RESOURCE_ID FROM ATTACHMENT WHERE CHAT_ID=?', (id,))
+    res = cur.fetchall()
+    attachments = [x[0] for x in res]
+    msg = {
+            'id': msg[0],
+            'author': msg[4],
+            'datetime': msg[2],
+            'body': msg[1],
+            'attachments': attachments
+        }
+    return msg
+
 
 @routes.route('/fellows')
 @login_required
@@ -641,7 +678,7 @@ class MessageNamespace(Namespace):
             return False
         if json['body'] == '':
             return False
-        body: str = bbcode.render_html(json['body'])
+        body: str = parser.format(json['body'])
         attachments: list = json.get('attachments', [])
         time: str = datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')
         msg = {
