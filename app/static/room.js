@@ -277,6 +277,8 @@ async function render_msg(msg) {
 
 var file_buffer = {};
 
+
+
 async function upload() {
     if (is_uploading) {
         window.alert("Please wait till the current file's uploaded!");
@@ -355,6 +357,7 @@ async function delete_attach(node) {
 
 document.addEventListener("DOMContentLoaded", () => {
     const editor = document.getElementById("editor");
+    const attachment = document.getElementById("attachment")
     if (editor) {
         editor.addEventListener("keydown", (event) => {
             if (event.key === "Enter") {
@@ -366,6 +369,16 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
         });
+    }
+    if (attachment) {
+        attachment.addEventListener("change", (event) => {
+            const name = event.target.files[0].name
+            if (!window.confirm(`Is ${name} going to be uploaded?`)) {
+                attachment.value = "";
+                return;
+            }
+            upload()
+        })
     }
 });
 

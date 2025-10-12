@@ -1,4 +1,4 @@
-from .app import routes, DefaultNamespace
+from .app import routes, MessageNamespace, garbage_collect
 from os import makedirs, path, listdir, rename
 import click
 from flask import Flask
@@ -57,17 +57,24 @@ def create_app(config=None) -> tuple[Flask, SocketIO]:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_host=1)
 
     # Create socket.io instance
-    socketio = SocketIO(
-        app, cors_allowed_origins=app.config['app']['cors_allowed_origins'])
+    socketio = SocketIO(app)
 
     # Attach routes
     app.register_blueprint(routes)
-    socketio.on_namespace(DefaultNamespace('/'))
+    socketio.on_namespace(MessageNamespace('/'))
     app.teardown_appcontext(close_db)
 
     # Making sure that db is propperly initialized
     with app.app_context():
         init_db(app.config['db']['path'])
+
+    def gc():
+        while True:
+            with app.app_context():
+                garbage_collect()
+            socketio.sleep(6)
+
+    socketio.start_background_task(gc)
 
 
     return (app, socketio)

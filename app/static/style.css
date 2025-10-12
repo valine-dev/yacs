@@ -45,7 +45,11 @@ footer {
 }
 
 footer > a {
-    color: red
+    color: red;
+}
+
+footer > a::after {
+    color: red;
 }
 
 .cselected {
@@ -66,4 +70,14 @@ blockquote {
 code {
     background-color: black;
     color:white;
+}
+
+#attachment {
+    opacity: 0;
+    position: absolute;
+    z-index: -1;
+}
+
+#attachment + label {
+    cursor: pointer;
 }

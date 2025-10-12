@@ -22,7 +22,7 @@ from captcha.image import ImageCaptcha
 from .db import get_db
 
 
-routes = Blueprint('views', __name__)
+routes = Blueprint('routes', __name__)
 
 # Caches
 candidates: OrderedDict = OrderedDict()
@@ -569,7 +569,7 @@ def delete_msg(id: int):
 
 # --- SOCKET EVENTS ---
 
-class DefaultNamespace(Namespace):
+class MessageNamespace(Namespace):
     def on_connect(self, auth):
         if online.get(auth['nick'], None) is None:
             return False
