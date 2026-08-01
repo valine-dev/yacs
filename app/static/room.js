@@ -1,436 +1,629 @@
-var tag_list = ["b", "i", "u", "s", "quote", "mention"];
+'use strict';
 
-var current_channel = 0;
+// ==========================================================================
+// YACS room client (ES module — no globals, no inline handlers needed)
+// ==========================================================================
 
-var is_uploading = false;
+import { alertDialog, confirmDialog } from './dialog.js';
 
-var msg_cache = new Map()
+// ---------- Credentials ----------
 
-var socket = io({
-    auth: {
-        nick: NICK,
-        token: TOKEN,
-    },
-});
-
-function makeAuth() {
-    return `Basic ${btoa(`${NICK}:${TOKEN}`)}`
-}
-
-async function heartbeat() {
-    await socket.emit("heartbeat", {
-        nick: NICK,
-        token: TOKEN,
-    });
-}
-
-setInterval(() => {
-    heartbeat();
-}, TIMEOUT - 1000);
-
-socket.on("connect", async () => {
-    await refresh_channels();
-    switch_channel(1);
-    if (!is_muted) {
-        document.getElementById("welcome_sfx").play();
-    }
-});
-
-socket.on("channel_updated", async () => {
-    refresh_channels();
-});
-
-socket.on("leaving", async (e) => {
-    if (e["target"] == NICK){ return }
-    if (!is_muted) {
-        document.getElementById("leave_sfx").play();
-    }
-    document.getElementById(`fellow-${e["target"]}`).remove()
-});
-
-socket.on("joining", async (e) => {
-    if (e["target"] == NICK){ return }
-    if (!is_muted) {
-        document.getElementById("join_sfx").play();
-    }
-    document.getElementById("fellows_list").innerHTML += `<li id="fellow-${e["target"]}">${e["target"]}</li>`
-});
-
-socket.on("kicked", async () => {
-    window.alert("You're kicked out :(")
-    window.location.replace("/");
-})
-
-socket.on("msg_deliver", async (msg) => {
-    var msgbox = document.getElementById("msgbox");
-    var rendered = await render_msg(msg);
-    msgbox.appendChild(rendered);
-    msgbox.scrollTop = msgbox.scrollHeight;
-    if (!is_muted) {
-        if (msg["author"] == NICK){
-            document.getElementById("send_sfx").play();
-        } else {
-            document.getElementById("msg_sfx").play();
-        }
-        
-    }
-});
-
-socket.on("msg_delete", async (json) => {
-    document.querySelector(`#rendered-msg-${json["id"]}`).remove()
-    msg_cache.delete(int(json["id"]))
-})
-
-async function refresh_channels() {
-    var clist = document.getElementById("channel_list");
-    clist.innerHTML = "";
-    var resp = await fetch("/channels", {
-        headers: {
-            Authorization: makeAuth(),
-        },
-    });
-    var channels = await resp.json();
-    for (var c of channels) {
-        var element = document.createElement("li");
-        var lock = c["is_admin"]
-            ? `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="darkred" d="M0 12h11V7H4V4H3v3H2V3H1v4H0Zm1-1V8h9v3Zm1-8h1V2H2Zm2 1h3V3H4ZM3 2h5V1H3Zm4 4h3V3H9v2H8V4H7Zm1-3h1V2H8Zm0 0"/></svg>`
-            : "";
-        element.innerHTML = `[${c["id"]}] ${lock} ${c["name"]}`;
-        element.setAttribute("style", "cursor: pointer");
-        element.setAttribute("href", "#");
-        element.setAttribute("id", `clist-${c["id"]}`);
-        element.setAttribute("onclick", `switch_channel(${c["id"]})`);
-        clist.appendChild(element);
-    }
-    if (current_channel != 0) {
-        switch_channel(current_channel);
-    }
-}
-
-async function msg_send() {
-    var editor = document.getElementById("editor");
-    var body = editor.value;
-    if (body == "") {
-        window.alert("Message shouldn't be empty!");
-        return;
-    }
-    var attachments = [];
-    // Submit all attachments
-    for (var key in file_buffer) {
-        resp = await fetch(`/submit_upload?submit=${file_buffer[key]}`, {
-            headers: {
-                Authorization: makeAuth(),
-            },
-        });
-        if (resp.ok) {
-            attachments.push(file_buffer[key]);
-        }
-        document.getElementById(file_buffer[key]).remove();
-        delete file_buffer[key];
-    }
-    socket.emit("msg_send", {
-        author: NICK,
-        token: TOKEN,
-        body: body,
-        attachments: attachments,
-    });
-    editor.value = "";
-}
-
-var is_muted = false;
-
-function switch_mute() {
-    is_muted = !is_muted;
-    if (is_muted) {
-        document.getElementById(
-            "mute_switch"
-        ).innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="1.2em" height="1.2em" viewBox="0 0 24 24"><path fill="#000" d="M13 2h-2v2H9v2H7v2H3v8h4v2h2v2h2v2h2zM9 18v-2H7v-2H5v-4h2V8h2V6h2v12zm10-6.777h-2v-2h-2v2h2v2h-2v2h2v-2h2v2h2v-2h-2zm0 0h2v-2h-2z"/></svg>`;
-    } else {
-        document.getElementById(
-            "mute_switch"
-        ).innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="1.2em" height="1.2em" viewBox="0 0 24 24"><path fill="#000" d="M11 2H9v2H7v2H5v2H1v8h4v2h2v2h2v2h2zM7 18v-2H5v-2H3v-4h2V8h2V6h2v12zm6-8h2v4h-2zm8-6h-2V2h-6v2h6v2h2v12h-2v2h-6v2h6v-2h2v-2h2V6h-2zm-2 4h-2V6h-4v2h4v8h-4v2h4v-2h2z"/>`;
-    }
-}
-
-function insert_emote(node) {
-    var editor = document.getElementById("editor");
-    var emote = node.value;
-    var cursor = editor.selectionStart;
-    editor.value =
-        editor.value.slice(0, cursor) + emote + editor.value.slice(cursor);
-    node.selectedIndex = 0;
-}
-
-function insert_tag(node) {
-    var editor = document.getElementById("editor");
-    var tag = tag_list[node.selectedIndex - 1];
-    var start = editor.selectionStart;
-    var end = editor.selectionEnd;
-    editor.value =
-        editor.value.slice(0, start) +
-        `[${tag}]` +
-        editor.value.slice(start, end) +
-        `[/${tag}]` +
-        editor.value.slice(end);
-    node.selectedIndex = 0;
-}
-
-async function switch_channel(channel_id) {
-    // Update Visual
-    if (current_channel != 0) {
-        var last_entry = document.getElementById(`clist-${current_channel}`);
-        last_entry.className = "";
-    }
-    var current_entry = document.getElementById(`clist-${channel_id}`);
-    current_entry.className = "cselected";
-    current_channel = channel_id;
-    // Call server update channel info
-    socket.emit("sw_channel", { to: channel_id, nick: NICK, token: TOKEN });
-    // Refresh messages
-    var msgbox = document.getElementById("msgbox");
-    msgbox.innerHTML = "";
-    await load_more();
-    await refresh_fellows();
-    msgbox.scrollTop = msgbox.scrollHeight;
-}
-
-async function get_msg(id) {
-    var resp = await fetch(`/message/${id}`, {
-        headers: {
-            Authorization: makeAuth(),
-        },
-    });
-    if (!resp.ok) {
+const creds = (() => {
+    try {
+        return JSON.parse(sessionStorage.getItem('yacs.auth'));
+    } catch {
         return null;
     }
-    var msg = await resp.json()
-    return msg;
+})();
+
+if (!creds || !creds.nick || !creds.token) {
+    sessionStorage.removeItem('yacs.auth');
+    window.location.replace('/');
+    throw new Error('Not authenticated.');
 }
 
-async function show_ref(self, id) {
-    var rendered = msg_cache.get(id)
-    var box = document.createElement("div")
-    box.classList.add("ref-popup")
-    box.id = `ref-box-${id}`
-    box.innerHTML = "Loading..."
-    if (!rendered) {
-        var msg = await get_msg(id)
-        rendered = await render_msg(msg)
-        msg_cache.set(id, rendered)
-    }
-    rendered.style = "margin: 0"
-    box.innerHTML = ""
-    box.appendChild(rendered)
-    self.appendChild(box)
+const NICK = creds.nick;
 
-    const msgbox = document.getElementById("msgbox");
-    const r1 = box.getBoundingClientRect();
-    const r2 = msgbox.getBoundingClientRect();
-    if (r1.bottom > r2.bottom) {
-        box.classList.add("flip");
-    } else {
-        box.classList.remove("flip");
+// ---------- State ----------
+
+const state = {
+    currentChannel: 0,
+    isMuted: false,
+    isUploading: false,
+    fileBuffer: new Map(),  // filename -> upload uuid
+    msgCache: new Map(),    // message id -> rendered element (for ref popups)
+    timeout: 5000,          // server liveness timeout in ms (from /api/me)
+    heartbeatTimer: null,
+    welcomed: false,
+};
+
+// ---------- Small helpers ----------
+
+function authHeader() {
+    return { Authorization: `Basic ${btoa(`${creds.nick}:${creds.token}`)}` };
+}
+
+/**
+ * fetch() wrapper that attaches credentials, sends JSON, and bounces back to
+ * the login page when the server says our session is gone.
+ */
+async function apiFetch(path, { method = 'GET', json = undefined } = {}) {
+    const headers = { ...authHeader() };
+    if (json !== undefined) {
+        headers['Content-Type'] = 'application/json';
+    }
+    const resp = await fetch(path, {
+        method,
+        headers,
+        body: json !== undefined ? JSON.stringify(json) : undefined,
+    });
+    if (resp.status === 401) {
+        sessionStorage.removeItem('yacs.auth');
+        window.location.replace('/');
+        throw new Error('Session expired.');
+    }
+    return resp;
+}
+
+function playSfx(id) {
+    if (state.isMuted) return;
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.currentTime = 0;
+    // Autoplay policies may reject the promise before any user interaction.
+    el.play().catch(() => { /* ignore */ });
+}
+
+function lockIcon() {
+    return document.getElementById('tpl_lock_icon').content.cloneNode(true);
+}
+
+// ---------- Socket ----------
+
+const socket = io({
+    auth: { nick: creds.nick, token: creds.token },
+});
+
+function beat() {
+    socket.emit('heartbeat', { nick: creds.nick, token: creds.token });
+    console.log("Ping")
+}
+
+function startHeartbeat() {
+    stopHeartbeat();
+    // Beat at 3x the required rate: a single beat per timeout window leaves
+    // no margin for network jitter or for timers frozen by modal dialogs.
+    const interval = Math.max(Math.floor(state.timeout / 3), 500);
+    beat();
+    state.heartbeatTimer = setInterval(beat, interval);
+}
+
+function stopHeartbeat() {
+    if (state.heartbeatTimer !== null) {
+        clearInterval(state.heartbeatTimer);
+        state.heartbeatTimer = null;
     }
 }
 
-async function hide_ref(self, id) {
-    self.innerHTML = `${id}`
-}
+socket.on('connect', async () => {
+    startHeartbeat();
+    if (!state.welcomed) {
+        playSfx('welcome_sfx');
+        state.welcomed = true;
+    }
+    await refreshChannels();
+    let target = state.currentChannel;
+    if (!target || !document.getElementById(`clist-${target}`)) {
+        const first = document.querySelector('#channel_list > li');
+        target = first ? Number(first.dataset.channelId) : 0;
+    }
+    if (target) {
+        // Rejoin after (re)connect so the server re-announces our presence.
+        await switchChannel(target, { rejoin: true });
+    }
+});
 
-async function load_more(count = 15) {
-    var msgbox = document.getElementById("msgbox");
-    var new_msg = await fetch(
-        `/messages/${current_channel}?count=${count}&offset=${msgbox.childElementCount}`,
-        {
-            headers: {
-                Authorization: makeAuth(),
-            },
-        }
-    );
-    var resp = await new_msg.json();
-    for (var msg of resp) {
-        let rendered = await render_msg(msg, msgbox);
-        msgbox.insertBefore(rendered, msgbox.firstChild);
+socket.on('disconnect', () => {
+    stopHeartbeat();
+});
+
+socket.on('connect_error', async () => {
+    // If our session was garbage-collected server-side, bail out to login.
+    try {
+        await apiFetch('/api/me');
+    } catch { /* apiFetch already redirected */ }
+});
+
+socket.on('channel_updated', handleChannelUpdate);
+
+socket.on('joining', (e) => {
+    if (e.target === NICK) return;
+    playSfx('join_sfx');
+    if (document.getElementById(`fellow-${e.target}`)) return;
+    const li = document.createElement('li');
+    li.id = `fellow-${e.target}`;
+    li.textContent = e.target;
+    document.getElementById('fellows_list').appendChild(li);
+});
+
+socket.on('leaving', (e) => {
+    if (e.target === NICK) return;
+    playSfx('leave_sfx');
+    document.getElementById(`fellow-${e.target}`)?.remove();
+});
+
+socket.on('kicked', async () => {
+    sessionStorage.removeItem('yacs.auth');
+    stopHeartbeat();
+    await alertDialog("You're kicked out :(", 'Kicked');
+    window.location.replace('/');
+});
+
+socket.on('msg_deliver', async (msg) => {
+    const msgbox = document.getElementById('msgbox');
+    const rendered = await renderMessage(msg);
+    msgbox.appendChild(rendered);
+    msgbox.scrollTop = msgbox.scrollHeight;
+    playSfx(msg.author === NICK ? 'send_sfx' : 'msg_sfx');
+});
+
+socket.on('msg_delete', (json) => {
+    document.getElementById(`rendered-msg-${json.id}`)?.remove();
+    state.msgCache.delete(Number(json.id));
+});
+
+// ---------- Channels ----------
+
+async function refreshChannels() {
+    const resp = await apiFetch('/channels');
+    if (!resp.ok) return;
+    const channels = await resp.json();
+
+    const clist = document.getElementById('channel_list');
+    clist.replaceChildren();
+    for (const c of channels) {
+        const li = document.createElement('li');
+        li.id = `clist-${c.id}`;
+        li.dataset.channelId = c.id;
+        li.classList.add('channel-entry');
+        li.append(`[${c.id}] `);
+        if (c.is_admin) li.appendChild(lockIcon());
+        li.append(` ${c.name}`); // text node — never parsed as HTML
+        li.addEventListener('click', () => switchChannel(c.id));
+        clist.appendChild(li);
     }
 }
 
-async function refresh_fellows() {
-    var list = document.getElementById("fellows_list")
-    list.innerHTML = ""
-    var resp = await fetch("/fellows",
-        {
-            headers: {
-                Authorization: makeAuth(),
-            },
-        }
-    )
-    if (resp.ok) {
-        var resp_json = await resp.json()
-        var fellows = resp_json["fellows"]
-        for (var fellow of fellows) {
-            var e = document.createElement("li")
-            e.innerText = fellow
-            e.id = `fellow-${fellow}`
-            list.appendChild(e)
-        }
-    }
-}
-
-async function render_msg(msg) {
-    var attachment_ids = msg["attachments"];
-    var attachments = [];
-    if (attachment_ids != []) {
-        for (let a of attachment_ids) {
-            var resp = await fetch(`/resource_meta/${a}`);
-            if (!resp.ok) {
-                continue;
-            }
-            var meta = await resp.json();
-            var attach;
-            if (meta["mime"].startsWith("image")) {
-                attach = document.createElement("img");
-                attach.style = "width: 200px";
-                attach.src = `/resource/${a}`;
-            }else if(meta["mime"].startsWith("video")) {
-                attach = document.createElement("video");
-                attach.setAttribute("controls", "")
-                attach.setAttribute("width", "200")
-                attach.volume = 0;
-                let source = document.createElement("source");
-                source.setAttribute("type", meta["mime"])
-                source.setAttribute("src", `/resource/${a}`)
-                attach.appendChild(source)
-            } else {
-                attach = document.createElement("a");
-                attach.href = `/resource/${a}`;
-                attach.target = "_blank";
-                attach.innerText = `Download ${meta["filename"]}`;
-            }
-            attachments.push(attach);
-        }
-    }
-    var msg_render = document.createElement("p");
-    msg_render.id = `rendered-msg-${msg["id"]}`;
-    msg_render.innerHTML = `<span style="color: red">${msg["author"]}</span> at ${msg["datetime"]} > ${msg["id"]}<br>${msg["body"]}`;
-    if (attachments != []) {
-        msg_render.appendChild(document.createElement("br"));
-        attachments.forEach((e) => {
-            msg_render.appendChild(e);
-        });
-    }
-    return msg_render;
-}
-
-var file_buffer = {};
-
-
-
-async function upload() {
-    if (is_uploading) {
-        window.alert("Please wait till the current file's uploaded!");
-        return
-    }
-    var file_component = document.getElementById("attachment");
-    var files = file_component.files;
-
-    if (files.length == 0) {
-        window.alert("No file selected!");
+/** Rebuild the channel list; keep selection if possible, else fall back. */
+async function handleChannelUpdate() {
+    await refreshChannels();
+    const current = document.getElementById(`clist-${state.currentChannel}`);
+    if (current) {
+        current.classList.add('cselected');
         return;
     }
-    var data = new FormData();
-    data.append("file", files[0]);
-    var fname = files[0].name;
+    const first = document.querySelector('#channel_list > li');
+    if (first) {
+        await switchChannel(Number(first.dataset.channelId));
+    } else {
+        state.currentChannel = 0;
+        document.getElementById('msgbox').replaceChildren();
+        document.getElementById('fellows_list').replaceChildren();
+    }
+}
 
-    var indicator = document.getElementById("upload_indicator")
-    indicator.innerHTML = `<p style="margin: 0;">Uploading ${fname}...</p><div class="progress-indicator segmented" style="width: 100%; flex: 1; height:50%"><span id="upload_progress" class="progress-indicator-bar" style="width: 0%;"></span></div>`
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/cache_upload", true);
+async function switchChannel(channelId, { rejoin = false } = {}) {
+    const entry = document.getElementById(`clist-${channelId}`);
+    if (!entry) return;
 
-    xhr.setRequestHeader(
-        "Authorization",
-        makeAuth()
-    )
-    xhr.upload.addEventListener("progress", (event) => {
-        if (event.lengthComputable) {
-            var progress = document.getElementById("upload_progress")
-            var percentComplete = (event.loaded / event.total) * 100;
-            progress.setAttribute("style", `width: ${percentComplete}%`);
+    document.getElementById(`clist-${state.currentChannel}`)?.classList.remove('cselected');
+    entry.classList.add('cselected');
+    state.currentChannel = channelId;
+
+    socket.emit('sw_channel', {
+        to: channelId,
+        nick: creds.nick,
+        token: creds.token,
+        rejoin,
+    });
+
+    const msgbox = document.getElementById('msgbox');
+    msgbox.replaceChildren();
+    state.msgCache.clear();
+    await loadMore();
+    await refreshFellows();
+    msgbox.scrollTop = msgbox.scrollHeight;
+}
+
+async function refreshFellows() {
+    const list = document.getElementById('fellows_list');
+    list.replaceChildren();
+    const resp = await apiFetch('/fellows');
+    if (!resp.ok) return;
+    const { fellows } = await resp.json();
+    for (const fellow of fellows) {
+        const li = document.createElement('li');
+        li.id = `fellow-${fellow}`;
+        li.textContent = fellow;
+        list.appendChild(li);
+    }
+}
+
+// ---------- Messages ----------
+
+async function loadMore(count = 15) {
+    if (!state.currentChannel) return;
+    const msgbox = document.getElementById('msgbox');
+    const btn = document.getElementById('load_more');
+    btn.disabled = true;
+    try {
+        const resp = await apiFetch(
+            `/messages/${state.currentChannel}?count=${count}&offset=${msgbox.childElementCount}`
+        );
+        if (!resp.ok) return;
+        const messages = await resp.json();
+        // Keep the viewport anchored when prepending history.
+        const prevHeight = msgbox.scrollHeight;
+        for (const msg of messages) {
+            const rendered = await renderMessage(msg);
+            msgbox.insertBefore(rendered, msgbox.firstChild);
+        }
+        msgbox.scrollTop += msgbox.scrollHeight - prevHeight;
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function renderMessage(msg) {
+    const container = document.createElement('p');
+    container.id = `rendered-msg-${msg.id}`;
+
+    const author = document.createElement('span');
+    author.className = 'msg-author';
+    author.textContent = msg.author;
+
+    const header = document.createElement('span');
+    header.textContent = ` at ${msg.datetime} > ${msg.id}`;
+
+    // The body is BBCode rendered server-side into HTML; the library escapes
+    // raw HTML and CSP blocks any inline handlers, so assigning innerHTML of
+    // this trusted payload is acceptable. Everything else uses text nodes.
+    const body = document.createElement('span');
+    body.className = 'msg-body';
+    body.innerHTML = msg.body;
+
+    container.append(author, header, document.createElement('br'), body);
+
+    const attachments = await renderAttachments(msg.attachments ?? []);
+    if (attachments.length > 0) {
+        container.appendChild(document.createElement('br'));
+        for (const el of attachments) container.appendChild(el);
+    }
+    return container;
+}
+
+async function renderAttachments(ids) {
+    const elements = [];
+    for (const id of ids) {
+        let meta;
+        try {
+            const resp = await fetch(`/resource_meta/${encodeURIComponent(id)}`);
+            if (!resp.ok) continue;
+            meta = await resp.json();
+        } catch {
+            continue;
+        }
+        let el;
+        if (meta.mime.startsWith('image')) {
+            el = document.createElement('img');
+            el.className = 'msg-attachment-img';
+            el.src = `/resource/${encodeURIComponent(id)}`;
+            el.alt = meta.filename;
+        } else if (meta.mime.startsWith('video')) {
+            el = document.createElement('video');
+            el.controls = true;
+            el.width = 200;
+            el.volume = 0;
+            const source = document.createElement('source');
+            source.type = meta.mime;
+            source.src = `/resource/${encodeURIComponent(id)}`;
+            el.appendChild(source);
+        } else {
+            el = document.createElement('a');
+            el.href = `/resource/${encodeURIComponent(id)}`;
+            el.target = '_blank';
+            el.rel = 'noopener';
+            el.textContent = `Download ${meta.filename}`;
+        }
+        elements.push(el);
+    }
+    return elements;
+}
+
+async function getMessage(id) {
+    const resp = await apiFetch(`/message/${id}`);
+    if (!resp.ok) return null;
+    return resp.json();
+}
+
+// ---------- Reference popups (event delegation, works for old & new markup) ----------
+
+function refIdOf(el) {
+    if (el.dataset.ref) return Number(el.dataset.ref);
+    const legacy = /^ref-(\d+)$/.exec(el.id); // messages rendered before the refactor
+    return legacy ? Number(legacy[1]) : null;
+}
+
+async function showRef(refEl) {
+    const id = refIdOf(refEl);
+    if (id === null) return;
+    if (refEl.querySelector('.ref-popup')) return; // already open
+
+    const box = document.createElement('div');
+    box.className = 'ref-popup';
+    box.textContent = 'Loading...';
+    refEl.appendChild(box);
+
+    let rendered = state.msgCache.get(id);
+    if (!rendered) {
+        const msg = await getMessage(id);
+        if (!msg) {
+            box.textContent = 'Message unavailable.';
+            return;
+        }
+        rendered = await renderMessage(msg);
+        rendered.removeAttribute('id'); // avoid duplicate ids with the msgbox copy
+        rendered.style.margin = '0';
+        state.msgCache.set(id, rendered);
+    }
+    if (!refEl.contains(box)) return; // hovered away while loading
+    box.replaceChildren(rendered);
+
+    const r1 = box.getBoundingClientRect();
+    const r2 = document.getElementById('msgbox').getBoundingClientRect();
+    box.classList.toggle('flip', r1.bottom > r2.bottom);
+}
+
+function hideRef(refEl) {
+    refEl.querySelector('.ref-popup')?.remove();
+}
+
+function bindRefPopups() {
+    const msgbox = document.getElementById('msgbox');
+    // relatedTarget containment gives us mouseenter/mouseleave semantics
+    // through bubbling mouseover/mouseout events.
+    msgbox.addEventListener('mouseover', (ev) => {
+        const ref = ev.target.closest('.reference');
+        if (ref && !ref.contains(ev.relatedTarget)) showRef(ref);
+    });
+    msgbox.addEventListener('mouseout', (ev) => {
+        const ref = ev.target.closest('.reference');
+        if (ref && !ref.contains(ev.relatedTarget)) hideRef(ref);
+    });
+}
+
+// ---------- Sending ----------
+
+async function sendMessage() {
+    const editor = document.getElementById('editor');
+    const body = editor.value;
+    if (body.trim() === '') {
+        await alertDialog("Message shouldn't be empty!");
+        return;
+    }
+    // Submit all pending attachments first.
+    const attachments = [];
+    for (const [fname, uuid] of Array.from(state.fileBuffer)) {
+        const resp = await apiFetch(
+            `/submit_upload?submit=${encodeURIComponent(uuid)}`,
+            { method: 'POST' }
+        );
+        if (resp.ok) {
+            attachments.push(uuid);
+            document.getElementById(uuid)?.remove();
+            state.fileBuffer.delete(fname);
+        }
+    }
+    socket.emit('msg_send', {
+        author: creds.nick,
+        token: creds.token,
+        body,
+        attachments,
+    });
+    editor.value = '';
+    editor.focus();
+}
+
+// ---------- Composer helpers ----------
+
+function insertAtCursor(editor, text) {
+    const start = editor.selectionStart ?? editor.value.length;
+    const end = editor.selectionEnd ?? start;
+    editor.value = editor.value.slice(0, start) + text + editor.value.slice(end);
+    editor.selectionStart = editor.selectionEnd = start + text.length;
+    editor.focus();
+}
+
+function onEmoteSelect(ev) {
+    const select = ev.target;
+    if (select.selectedIndex > 0) {
+        insertAtCursor(document.getElementById('editor'), select.value);
+    }
+    select.selectedIndex = 0;
+}
+
+function onTagSelect(ev) {
+    const select = ev.target;
+    const tag = select.selectedOptions[0]?.dataset.tag;
+    if (tag) {
+        const editor = document.getElementById('editor');
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        editor.value =
+            editor.value.slice(0, start) +
+            `[${tag}]` +
+            editor.value.slice(start, end) +
+            `[/${tag}]` +
+            editor.value.slice(end);
+        editor.selectionStart = start + tag.length + 2;
+        editor.selectionEnd = end + tag.length + 2;
+        editor.focus();
+    }
+    select.selectedIndex = 0;
+}
+
+// ---------- Sound toggle ----------
+
+function switchMute() {
+    state.isMuted = !state.isMuted;
+    if (state.isMuted) {
+        document.getElementById('icon_sound_on').style.display = "none"
+        document.getElementById('icon_sound_off').style.display = ""
+    } else {
+        document.getElementById('icon_sound_on').style.display = ""
+        document.getElementById('icon_sound_off').style.display = "none"
+    }
+}
+
+// ---------- Attachments ----------
+
+function uploadFile(file) {
+    return new Promise((resolve) => {
+        const data = new FormData();
+        data.append('file', file);
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/cache_upload');
+        xhr.setRequestHeader('Authorization', authHeader().Authorization);
+        xhr.upload.addEventListener('progress', (event) => {
+            if (event.lengthComputable) {
+                const bar = document.getElementById('upload_progress');
+                if (bar) bar.style.width = `${(event.loaded / event.total) * 100}%`;
+            }
+        });
+        xhr.addEventListener('load', () => resolve(xhr));
+        xhr.addEventListener('error', () => resolve(xhr));
+        xhr.send(data);
+    });
+}
+
+async function startUpload(file) {
+    if (state.isUploading) {
+        await alertDialog("Please wait till the current file's uploaded!");
+        return;
+    }
+    const indicator = document.getElementById('upload_indicator');
+    const label = document.createElement('p');
+    label.textContent = `Uploading ${file.name}...`;
+    const track = document.createElement('div');
+    track.className = 'progress-indicator segmented upload-track';
+    const bar = document.createElement('span');
+    bar.id = 'upload_progress';
+    bar.className = 'progress-indicator-bar';
+    bar.style.width = '0%';
+    track.appendChild(bar);
+    indicator.replaceChildren(label, track);
+
+    state.isUploading = true;
+    try {
+        const xhr = await uploadFile(file);
+        if (xhr.status === 200) {
+            const { uuid } = JSON.parse(xhr.responseText);
+            state.fileBuffer.set(file.name, uuid);
+            const option = document.createElement('option');
+            option.id = uuid;
+            option.textContent = file.name;
+            document.getElementById('attachment_list').appendChild(option);
+            playSfx('file_sfx');
+            await alertDialog(`${file.name} Uploaded!`);
+        } else {
+            await alertDialog(`${file.name} Failed to upload!`);
+        }
+    } finally {
+        state.isUploading = false;
+        indicator.replaceChildren();
+    }
+}
+
+async function onAttachmentSelect(ev) {
+    const select = ev.target;
+    const fname = select.value;
+    select.selectedIndex = 0;
+    if (!state.fileBuffer.has(fname)) return;
+    if (!(await confirmDialog(`Are you deleting ${fname} ?`))) return;
+    const uuid = state.fileBuffer.get(fname);
+    const resp = await apiFetch(
+        `/submit_upload?recall=${encodeURIComponent(uuid)}`,
+        { method: 'POST' }
+    );
+    if (resp.ok) {
+        document.getElementById(uuid)?.remove();
+        state.fileBuffer.delete(fname);
+        await alertDialog(`${fname} deleted!`);
+    }
+}
+
+// ---------- Init ----------
+
+function bindControls() {
+    document.getElementById('mute_switch').addEventListener('click', switchMute);
+    document.getElementById('load_more').addEventListener('click', () => loadMore());
+    document.getElementById('btn_refresh_channels').addEventListener('click', handleChannelUpdate);
+    document.getElementById('emotes').addEventListener('change', onEmoteSelect);
+    document.getElementById('tags').addEventListener('change', onTagSelect);
+    document.getElementById('attachment_list').addEventListener('change', onAttachmentSelect);
+    document.getElementById('btn_upload').addEventListener('click', () => {
+        document.getElementById('attachment').click();
+    });
+    document.getElementById('attachment').addEventListener('change', async (ev) => {
+        const file = ev.target.files[0];
+        if (!file) return;
+        if (!(await confirmDialog(`Is ${file.name} going to be uploaded?`))) {
+            ev.target.value = '';
+            return;
+        }
+        startUpload(file).finally(() => { ev.target.value = ''; });
+    });
+    document.getElementById('btn_send').addEventListener('click', sendMessage);
+
+    const editor = document.getElementById('editor');
+    editor.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            sendMessage();
         }
     });
 
-    xhr.onload = () => {
-        if (xhr.status === 200) {
-            var uuid = (JSON.parse(xhr.response))["uuid"];
-            file_buffer[fname] = uuid;
-            var attachment_list = document.getElementById("attachment_list");
-            var attach = document.createElement("option");
-            attach.id = uuid;
-            attach.innerText = fname;
-            attachment_list.appendChild(attach);
-            if (!is_muted) {
-                document.getElementById("file_sfx").play();
-            }
-            window.alert(`${fname} Uploaded!`);
-            file_component.value = "";
-        } else {
-            window.alert(`${fname} Failed to upload!`);
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'F1') {
+            window.open(
+                'https://github.com/valine-dev/yacs/blob/main/docs/manual.md',
+                '_blank'
+            )?.focus();
         }
-        var indicator = document.getElementById("upload_indicator")
-        indicator.innerHTML = "";
-        is_uploading = false;
-    };
-    is_uploading = true;
-    xhr.send(data)
+    });
+
+    bindRefPopups();
 }
 
-async function delete_attach(node) {
-    var deleting_name = node.value;
-    node.selectedIndex = 0;
-    if (window.confirm(`Are you deleting ${deleting_name} ?`)) {
-        var deleting_id = file_buffer[deleting_name];
-        var response = await fetch(`/submit_upload?recall=${deleting_id}`, {
-            headers: {
-                Authorization: makeAuth(),
-            },
-        });
-        if (response.ok) {
-            document.getElementById(deleting_id).remove();
-            delete file_buffer[deleting_name];
-            window.alert(`${deleting_name} deleted!`);
-        }
+async function init() {
+    const resp = await apiFetch('/api/me');
+    if (!resp.ok) {
+        window.location.replace('/');
+        return;
+    }
+    const me = await resp.json();
+    state.timeout = Number(me.timeout) || 5000;
+    // The socket may have connected before /api/me answered; restart the
+    // heartbeat so its interval is derived from the real server timeout.
+    startHeartbeat();
+
+    document.getElementById('welcome_title').textContent = `Welcome! ${me.nick}`;
+    bindControls();
+
+    if (me.is_admin) {
+        const admin = await import('./admin.js');
+        admin.init({ socket, apiFetch, state });
     }
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-    const editor = document.getElementById("editor");
-    const attachment = document.getElementById("attachment")
-    if (editor) {
-        editor.addEventListener("keydown", (event) => {
-            if (event.key === "Enter") {
-                if (event.shiftKey) {
-                    return; // Allow new line with Shift + Enter
-                } else {
-                    event.preventDefault(); // Prevent default Enter behavior
-                    msg_send(); // Send the message
-                }
-            }
-        });
-    }
-    if (attachment) {
-        attachment.addEventListener("change", (event) => {
-            const name = event.target.files[0].name
-            if (!window.confirm(`Is ${name} going to be uploaded?`)) {
-                attachment.value = "";
-                return;
-            }
-            upload()
-        })
-    }
-});
-
-document.addEventListener("keydown", (event) => {
-    const keyName = event.key;
-    if (keyName == "F1") {
-        window.open("https://github.com/valine-dev/yacs/blob/main/docs/manual.md", "_blank").focus();
-    }
-});
+init();

@@ -5,9 +5,6 @@ Inspired by [LE-CHAT-PHP](https://github.com/DanWin/le-chat-php)
 
 ![Splash Screen](docs/the-yacs.jpeg)
 
-## ⚠ Breaking Changes ⚠
-The following instructions are currently out of date for `main` brach.
-
 ## Featuring
 
 - Multiple channels.
@@ -17,6 +14,22 @@ The following instructions are currently out of date for `main` brach.
 - CAPTCHA.
 - Vanilla HTML & CSS & JS.
 - No Cookies, it's bad for your teeth.
+
+## Migrating from Older Versions (IMPORTANT)
+
+If you are upgrading from YACS 0.3.x or earlier, your existing database and resource files may not be compatible with the new release. Use the `migrate` command to fix things up **before** starting the server:
+
+```bash
+# From venv
+(.venv) yacscript migrate --config config.toml
+
+# From source
+$ uv run yacscript migrate --config config.toml
+```
+
+The `migrate` command will fix the database schema as well as the resource naming. 
+
+It is safe to run `migrate` multiple times — if there is nothing to migrate, no changes will be made anyway.
 
 ## Try It Out Right Now!
 
@@ -57,7 +70,11 @@ For reference, see the <a href="#configuration">configuration section</a>.
 (.venv) vi ./config.toml
 ```
 
-Finally, you run the server within the venv
+Finally, start the server within the venv:
+
+```bash
+(.venv) yacscript start --config config.toml
+```
 
 In addition to that, you might want to deploy the program as a daemon. Here's an example of a possible simple unit file for systemd.
 
@@ -72,7 +89,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/path/to
 Environment="PATH=/path/to/.venv/bin"
-ExecStart=/path/to/.venv/bin/yacs-run --config /path/to/config.toml
+ExecStart=/path/to/.venv/bin/yacscript start --config /path/to/config.toml
 
 [Install]
 WantedBy=multi-user.target
@@ -113,7 +130,7 @@ $ vi ./config.toml
 Finally, run the server, dependencies and venv will be installed along the way.
 
 ```bash
-$ uv run yacs-run --config config.toml
+$ uv run yacscript start --config config.toml
 ```
 
 Additionally, it's also possible to make a daemon service out of deployment from source.
@@ -130,11 +147,21 @@ Type=simple
 WorkingDirectory=/path/to/yacs
 Environment="PATH=/path/to/yacs/.venv/bin"
 # Notice the difference to deploying from package!
-ExecStart=/path/to/uv run yacs-run --config /path/to/config.toml
+ExecStart=/path/to/uv run yacscript start --config /path/to/config.toml
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+## CLI Reference
+
+The `yacscript` command ships with the following subcommands:
+
+- `yacscript start --config config.toml` — Start the YACS server.
+- `yacscript gc --config config.toml` — Clean expired resources from disk.
+- `yacscript migrate --config config.toml` — Migrate your data from older versions.
+
+In which gc and migrate are mostly safe to run.
 
 ## User Manual
 

@@ -1,8 +1,10 @@
 import random
+import re
 import uuid
 from base64 import b64encode
 from datetime import UTC, datetime
 from functools import wraps
+from hmac import compare_digest
 from os import path
 from string import ascii_lowercase, ascii_uppercase
 from time import time
@@ -34,10 +36,14 @@ parser = bbcode.Parser()
 
 # --- HELPER FUNCTIONS ---
 
+REF_ID_RE = re.compile(r'\d{1,10}')
+CHANNEL_NAME_RE = re.compile(r'[^\x00-\x1f\x7f]{1,32}')
+MSG_BODY_MAX = 4000
+
 def render_ref(tag_name, value, options, parent, context):
     ref_id = options.get('ref')
-    if ref_id is not None:
-        return f'<span id="ref-{ref_id}" class="reference" onmouseover="show_ref(this, {ref_id})" onmouseout="hide_ref(this, {ref_id})">{ref_id}</span>'
+    if ref_id is not None and REF_ID_RE.fullmatch(str(ref_id)):
+        return f'<span class="reference" data-ref="{ref_id}">{ref_id}</span>'
     return ''
 
 parser.add_formatter('ref', render_ref, standalone=True)
@@ -114,27 +120,46 @@ def handle_error(err):
     else:
         return jsonify({'errors': messages}), err.code
 
+
+@routes.after_app_request
+def set_security_headers(resp):
+    # style-src keeps 'unsafe-inline' because the bbcode [color] formatter
+    # emits style= attributes (values are whitelist-validated by the library).
+    # img-src data: is needed for the CAPTCHA data URI on the login page.
+    resp.headers['Content-Security-Policy'] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; media-src 'self'; font-src 'self'; "
+        "connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; "
+        "frame-ancestors 'none'"
+    )
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['Referrer-Policy'] = 'same-origin'
+    resp.headers['X-Frame-Options'] = 'DENY'
+    return resp
+
 # --- WRAPPERS ---
+
+
+def get_authorized_user():
+    '''Return (nick, user) if Basic-auth credentials match an online user, else None.'''
+    auth = request.authorization
+    if not auth or not auth.username or not auth.password:
+        return None
+    user = online.get(auth.username)
+    if user is None:
+        return None
+    if not compare_digest(user['token'], auth.password):
+        return None
+    return (auth.username, user)
 
 
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
-        auth = request.authorization
-        if not auth:
+        result = get_authorized_user()
+        if result is None:
             return Response(status=401)
-        try:
-            nick = auth.get('username')
-            token = auth.get('password')
-        except:
-            return Response(status=401)
-        else:
-            if nick not in online.keys():
-                return Response(status=401)
-            if not online[nick]['token'] == token:
-                return Response(status=401)
-            g.nick = nick
-            g.token = token
+        g.nick, g.user = result
         return f(*args, **kwargs)
     return decorated
 
@@ -142,11 +167,12 @@ def login_required(f):
 def admin_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
-        auth = request.authorization
-        if not auth:
+        result = get_authorized_user()
+        if result is None:
             return Response(status=401)
-        if not online[auth.get('username')]['is_admin']:
-            return Response(status=401)
+        if not result[1]['is_admin']:
+            return Response(status=403)
+        g.nick, g.user = result
         return f(*args, **kwargs)
     return decorated
 
@@ -211,7 +237,9 @@ def auth(form):
             is_alive=False
         )
         current_app.logger.info(f'User {form['nick']} logged in.')
-        return redirect(f'/room?nickname={form['nick']}&token={token}')
+        # Hand the credentials over through the page body instead of the URL,
+        # so the token never lands in browser history, referers or logs.
+        return render_template('handoff.jinja', nick=form['nick'], token=token)
     return redirect('/?failed=CAPTCHA+failed')
 
 
@@ -231,59 +259,40 @@ def room_preview():
         'is_uploading': False,
         'is_alive': False,
     }
-    return render_template(
-        'room.jinja',
-        title=current_app.config['custom']['title'],
-        token='test',
-        nick=name,
-        emotes=current_app.config['custom']['emoticons'],
-        motd=current_app.config['custom']['motd'],
-        is_admin=True
-    )
-
-
-ROOM_FORM = {
-    'nickname': fields.Str(validate=lambda x: (x in online.keys()), required=True),
-    'token': fields.Str(required=True),
-}
+    return render_template('handoff.jinja', nick=name, token='test')
 
 
 @routes.route('/room')
-@use_args(ROOM_FORM, location='query')
-def room_view(auth):
-    nick = auth['nickname']
-    token = auth['token']
-    try:
-        if online[nick]['token'] != token:
-            return redirect('/?failed=Invalid+authentication')
-    except:
-        return redirect('/?failed=Invalid+authentication')
-    if online[nick]['last_heartbeat']:
-        if (time_milisecond() - online[nick]['last_heartbeat']) > current_app.config['app']['timeout']:
-            clean_user(nick)
-            return redirect('/?failed=Authentication+expired')
+def room_view():
+    # The room page is a static shell: all per-user data is fetched by the
+    # client script via authenticated APIs, so there is nothing to check here.
     return render_template(
         'room.jinja',
         title=current_app.config['custom']['title'],
         emotes=current_app.config['custom']['emoticons'],
-        nick=nick,
-        token=token,
         motd=current_app.config['custom']['motd'],
-        is_admin=online[nick]['is_admin'],
-        timeout=current_app.config['app']['timeout'],
     )
 
 # --- SECRET API ---
 # ROUTES HERE NEED TO BE CALLED BY LOGGED IN CLIENT SCRIPT
 
 
+@routes.route('/api/me')
+@login_required
+def get_me():
+    return {
+        'nick': g.nick,
+        'is_admin': bool(g.user['is_admin']),
+        'timeout': current_app.config['app']['timeout'],
+    }
+
+
 @routes.route('/channels')
 @login_required
 def get_channels():
-    nick = g.get('nick')
     conn = get_db()
     res = conn.execute(
-        'SELECT * FROM CHANNEL WHERE IS_DELETED=0 AND (ADMIN_ONLY=0 OR ?=1)', (online[nick]['is_admin'],))
+        'SELECT * FROM CHANNEL WHERE IS_DELETED=0 AND (ADMIN_ONLY=0 OR ?=1)', (g.user['is_admin'],))
     channels = []
     for row in res.fetchall():
         channels.append({
@@ -327,7 +336,7 @@ def upload_cache():
     return {'uuid': id, 'file_name': name}
 
 
-@routes.route('/submit_upload')
+@routes.route('/submit_upload', methods=['POST'])
 @login_required
 def upload_submit():
     user = g.get('nick')
@@ -489,52 +498,67 @@ def get_resource(resource_id):
 
 
 class ChannelAPI(MethodView):
-    decorators = [login_required, admin_required]
-
-    def __init__(self):
-        self.conn = get_db()
+    decorators = [admin_required]
 
     def post(self):
-        try:
-            name = request.get_json()['name']
-        except:
-            return Response(status=415)
-        self.conn.execute(
+        data = request.get_json(silent=True) or {}
+        name = data.get('name')
+        if not isinstance(name, str) or not CHANNEL_NAME_RE.fullmatch(name):
+            return Response(status=400)
+        conn = get_db()
+        conn.execute(
             'INSERT INTO CHANNEL (NAME, ADMIN_ONLY) VALUES (?, 0)', (name, ))
         return Response(status=200)
 
     def put(self):
-        if 'sw_priv' in request.args.keys():
-            id = int(request.args['sw_priv'])
-            self.conn.execute(
+        data = request.get_json(silent=True) or {}
+        conn = get_db()
+        if 'sw_priv' in data:
+            try:
+                id = int(data['sw_priv'])
+            except (TypeError, ValueError):
+                return Response(status=400)
+            conn.execute(
                 'UPDATE CHANNEL SET ADMIN_ONLY = 1 - ADMIN_ONLY WHERE ID=?;',
                 (id,)
             )
             return Response(status=200)
-        elif 'name' in request.args.keys() and 'id' in request.args.keys():
-            id = int(request.args['id'])
-            name = request.args['name']
-            self.conn.execute(
+        if 'name' in data and 'id' in data:
+            name = data['name']
+            if not isinstance(name, str) or not CHANNEL_NAME_RE.fullmatch(name):
+                return Response(status=400)
+            try:
+                id = int(data['id'])
+            except (TypeError, ValueError):
+                return Response(status=400)
+            conn.execute(
                 'UPDATE CHANNEL SET NAME=? WHERE ID=?;',
                 (name, id)
             )
             return Response(status=200)
+        return Response(status=400)
 
     def delete(self):
-        if 'id' in request.args.keys():
-            id = request.args['id']
-            self.conn.execute(
-                'UPDATE CHANNEL SET IS_DELETED=1 WHERE ID=?;',
-                (id, )
-            )
-            return Response(status=200)
+        data = request.get_json(silent=True) or {}
+        raw_id = data.get('id')
+        if raw_id is None:
+            return Response(status=400)
+        try:
+            id = int(raw_id)
+        except (TypeError, ValueError):
+            return Response(status=400)
+        conn = get_db()
+        conn.execute(
+            'UPDATE CHANNEL SET IS_DELETED=1 WHERE ID=?;',
+            (id, )
+        )
+        return Response(status=200)
 
 
 routes.add_url_rule('/channel', view_func=ChannelAPI.as_view('channel'))
 
 
 @routes.route('/online/<name>', methods=['DELETE'])
-@login_required
 @admin_required
 def kick_user(name):
     if name in online.keys():
@@ -544,7 +568,6 @@ def kick_user(name):
 
 
 @routes.route('/resource/<res_id>', methods=['DELETE'])
-@login_required
 @admin_required
 def delete_resource(res_id):
     conn = get_db()
@@ -561,7 +584,6 @@ def delete_resource(res_id):
 
 
 @routes.route('/message/<int:id>', methods=['DELETE'])
-@login_required
 @admin_required
 def delete_msg(id: int):
     conn = get_db()
@@ -650,23 +672,35 @@ class MessageNamespace(Namespace):
             return False
 
         user = json['nick']
-        to = json['to']
+        try:
+            to = json['to']
+        except (TypeError, ValueError):
+            return False
         is_admin = online[user]['is_admin']
         conn = get_db()
-        res = conn.execute('SELECT id FROM CHANNEL' +
-                           (' WHERE ADMIN_ONLY=0;', '')[is_admin])
+        if is_admin:
+            res = conn.execute('SELECT ID FROM CHANNEL WHERE IS_DELETED=0;')
+        else:
+            res = conn.execute(
+                'SELECT ID FROM CHANNEL WHERE IS_DELETED=0 AND ADMIN_ONLY=0;')
         ids = [x[0] for x in res.fetchall()]
 
         if to not in ids:
             return False
 
         current_channel = online[user]['channel']
-        if current_channel != 0:
-            leave_room(current_channel)
-            emit('leaving', {'target': json['nick']}, to=current_channel)
+        if current_channel != to:
+            if current_channel != 0:
+                leave_room(current_channel)
+                emit('leaving', {'target': user}, to=current_channel)
+            online[user]['channel'] = to
+            emit('joining', {'target': user}, to=to)
+        # Room membership is per-connection, so (re)join unconditionally to
+        # recover from reconnects; `rejoin` lets the client re-announce itself
+        # to the fellows list after a reconnect without a channel change.
         join_room(to)
-        online[user]['channel'] = to
-        emit('joining', {'target': json['nick']}, to=to)
+        if current_channel == to and json.get('rejoin'):
+            emit('joining', {'target': user}, to=to)
 
     def on_msg_send(self, json):
         author: str = json['author']
@@ -676,9 +710,12 @@ class MessageNamespace(Namespace):
             return False
         if online[author]['token'] != token:
             return False
-        if json['body'] == '':
+        body_raw = json.get('body')
+        if not isinstance(body_raw, str) or body_raw.strip() == '':
             return False
-        body: str = parser.format(json['body'])
+        if len(body_raw) > MSG_BODY_MAX:
+            return False
+        body: str = parser.format(body_raw)
         attachments: list = json.get('attachments', [])
         time: str = datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')
         msg = {
