@@ -1,5 +1,6 @@
 from .app import routes, MessageNamespace, garbage_collect
 from os import makedirs, path, listdir, rename
+import re
 import click
 from flask import Flask
 from .definitions import CONFIG_DEFAULT
@@ -8,6 +9,9 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from string import ascii_lowercase, ascii_uppercase
 from flask_socketio import SocketIO
 from .db import init_db, close_db, migrate_db, clean_resources
+
+
+BOT_NAME_RE = re.compile(r'[A-Za-z0-9_]{3,16}')
 
 
 def deep_update(dst: dict, src: dict) -> None:
@@ -117,6 +121,24 @@ def start(config):
     if admin_phrase == '':
         app.logger.critical('admin_phrase shouldn\'t be empty!')
         return 0
+
+    # Check bot misconfigurations
+    bot_conf = app.config['bot']
+    if bot_conf['apikey']:
+        if not BOT_NAME_RE.fullmatch(bot_conf['name']):
+            app.logger.critical(
+                f'bot.name "{bot_conf["name"]}" is invalid, it should match {BOT_NAME_RE.pattern}!')
+            return 0
+        if len(bot_conf['apikey']) < 16:
+            app.logger.warning(
+                'The bot apikey is shorter than 16 characters, consider using a longer one.')
+
+    # convert all reserved names
+    for i in range(len(app.config['custom']['reserved_names'])):
+        lc = app.config['custom']['reserved_names'][i].casefold()
+        app.config['custom']['reserved_names'][i] = lc
+
+    app.logger.info(f'Reserved names: {app.config['custom']['reserved_names']}')
 
     socketio.run(
         app,

@@ -214,6 +214,11 @@ LOGIN_FORM = {
 @routes.route('/auth', methods=['POST'])
 @use_args(LOGIN_FORM, location='form')
 def auth(form):
+    if form['nick'].casefold() in current_app.config['custom']['reserved_names']:
+        if not form['phrase'] == current_app.config['app']['admin_phrase']:
+            return redirect('/?failed=Name+reserved')
+    if form['nick'].casefold() == current_app.config['bot']['name'].casefold():
+        return redirect('/?failed=Name+reserved')
     if form['phrase'] != current_app.config['app']['admin_phrase']:
         if form['phrase'] != current_app.config['app']['user_phrase']:
             return redirect('/?failed=Wrong+passphrase')
@@ -241,6 +246,42 @@ def auth(form):
         # so the token never lands in browser history, referers or logs.
         return render_template('handoff.jinja', nick=form['nick'], token=token)
     return redirect('/?failed=CAPTCHA+failed')
+
+
+@routes.route('/bot/auth', methods=['POST'])
+@use_kwargs({'apikey': fields.Str(required=True)}, location='json')
+def bot_auth(apikey):
+    '''Exchange the server-assigned API key for a regular bot session.'''
+    conf = current_app.config['bot']
+    if not conf['apikey']:
+        return Response(status=404)
+    if not compare_digest(conf['apikey'], apikey):
+        return Response(status=403)
+    name = conf['name']
+    garbage_collect()
+    if name in online.keys():
+        # Replace the stale session so a restarted bot can always re-login.
+        clean_user(name)
+    token = str(uuid.uuid4())
+    is_admin = bool(conf['is_admin'])
+    online[name] = dict(
+        token=token,
+        is_admin=is_admin,
+        last_heartbeat=time_milisecond(),
+        files_pending=dict(),
+        channel=0,
+        sid=None,
+        namespace=None,
+        is_uploading=False,
+        is_alive=False
+    )
+    current_app.logger.info(f'Bot {name} logged in.')
+    return {
+        'nick': name,
+        'token': token,
+        'is_admin': is_admin,
+        'timeout': current_app.config['app']['timeout'],
+    }
 
 
 @routes.route('/room-preview', methods=['POST', 'GET'])
@@ -747,4 +788,4 @@ class MessageNamespace(Namespace):
         online[json['nick']]['last_heartbeat'] = time_milisecond()
 
     def on_updating_channel(self):
-        emit('channel_updated')
+        emit('channel_updated', broadcast=True)

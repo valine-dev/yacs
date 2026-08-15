@@ -50,6 +50,7 @@ CONFIG_DEFAULT = {
         'title': 'The YACS',
         'motd': 'This is MOTD.',
         'emoticons': ['(*ﾟ∇ﾟ)'],
+        'reserved_names':[],
     },
     'res': {
         'path': './resource',
@@ -67,5 +68,13 @@ CONFIG_DEFAULT = {
     },
     'db': {
         'path': './yacs.db'
+    },
+    'bot': {
+        # Reserved nick for the bot; humans can't register it.
+        'name': 'YACS_Bot',
+        # Manually assigned by the server operator; empty disables the bot API.
+        'apikey': '',
+        # Whether the bot session gets admin privileges.
+        'is_admin': False
     }
 }

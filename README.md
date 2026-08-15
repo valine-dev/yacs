@@ -159,7 +159,7 @@ The `yacscript` command ships with the following subcommands:
 
 - `yacscript start --config config.toml` — Start the YACS server.
 - `yacscript gc --config config.toml` — Clean expired resources from disk.
-- `yacscript migrate --config config.toml` — Migrate your data from older versions.
+- `yacscript migrate --config config.toml` — Migrate your data from pre-0.4 versions.
 
 In which gc and migrate are mostly safe to run.
 
@@ -210,6 +210,10 @@ emoticons = [
     "⭐"
 ]
 
+# These names can only be used by an admin! case-insensitive!
+reserved_names = [
+    "whoopsie"
+]
 
 [res]
 path = "./resource" # Relative to project's root
@@ -229,6 +233,15 @@ uppercase = false
 
 [db]
 path = "./yacs.db"
+
+[bot]
+# The reserved nick for the bot. Humans can't register this name,
+# even when the bot API is disabled.
+name = "YACS_Bot"
+# Manually assigned API key for the bot. Leave empty to disable the bot API.
+apikey = ""
+# Whether the bot session gets admin privileges.
+is_admin = false
 ```
 
 And, an example config could look like this.
@@ -245,6 +258,19 @@ user_phrase = "hello"
 title = "My YACS Server"
 motd = "Hello!\nRule No.1!"
 ```
+
+## Bot
+
+From 0.4.1, YACS offers bot functionalities! The bot identity is configured by the server:
+
+```toml
+[bot]
+name = "YACS_Bot"            # reserved, humans can't register it
+apikey = "a-long-random-key" # assigned manually by you; empty disables the bot API
+is_admin = false             # whether the bot gets admin privileges
+```
+
+For the complete protocol reference , consult the [Bot API Reference](docs/bot-api.md)
 
 ## Acknowledgement
 YACS will not be possible without following existing projects.
