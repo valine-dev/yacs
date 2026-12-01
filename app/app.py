@@ -1,11 +1,11 @@
-import random
 import re
+import secrets
 import uuid
 from base64 import b64encode
 from datetime import UTC, datetime
 from functools import wraps
 from hmac import compare_digest
-from os import path
+from os import path, remove, replace
 from string import ascii_lowercase, ascii_uppercase
 from time import time
 from collections import OrderedDict
@@ -29,6 +29,7 @@ routes = Blueprint('routes', __name__)
 # Caches
 candidates: OrderedDict = OrderedDict()
 online = dict()
+login_failures: dict[str, list[float]] = {}
 
 # init parser
 parser = bbcode.Parser()
@@ -39,6 +40,38 @@ parser = bbcode.Parser()
 REF_ID_RE = re.compile(r'\d{1,10}')
 CHANNEL_NAME_RE = re.compile(r'[^\x00-\x1f\x7f]{1,32}')
 MSG_BODY_MAX = 4000
+
+# Now pending files are on-disk instead of stuffing into your precious RAM space bruh.
+PENDING_SUBDIR = '.pending'
+UPLOAD_CHUNK_SIZE = 64 * 1024
+MAX_UPLOAD_OVERHEAD = 1024 * 1024
+INLINE_MIME_BY_EXT = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.avif': 'image/avif',
+    '.bmp': 'image/bmp',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.ogv': 'video/ogg',
+    '.mp3': 'audio/mpeg',
+    '.ogg': 'audio/ogg',
+    '.oga': 'audio/ogg',
+    '.opus': 'audio/ogg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.flac': 'audio/flac',
+}
+
+# Preventing injection obviously.
+LOGIN_FAILURES = {
+    'bad_phrase': 'Wrong passphrase. Please try again.',
+    'captcha': 'CAPTCHA failed. Please try again.',
+    'user_exists': 'User with this nickname already exists. Please try again.',
+    'rate_limited': 'Too many failed attempts. Please try again later.',
+}
 
 def render_ref(tag_name, value, options, parent, context):
     ref_id = options.get('ref')
@@ -66,7 +99,7 @@ def push_candidate(identifier, challenge, time):
 def verify_candidate(identifier, challenge, time):
     try:
         candidate = candidates.pop(identifier)
-    except:
+    except KeyError:
         return False
     if (time - candidate[1]) > current_app.config['captcha']['expire']:
         return False
@@ -75,8 +108,72 @@ def verify_candidate(identifier, challenge, time):
     return False
 
 
+# Rate limit
+
+def phrase_matches(given, expected) -> bool:
+    '''Constant-time passphrase comparison that also accepts non-ASCII text.'''
+    if not isinstance(given, str) or not isinstance(expected, str):
+        return False
+    return compare_digest(given.encode('utf-8'), expected.encode('utf-8'))
+
+
+def login_failure_keys(nick: str) -> list[str]:
+    return [f'ip:{request.remote_addr or "unknown"}', f'nick:{nick}']
+
+
+def login_rate_limited(nick: str) -> bool:
+    limit = current_app.config['app']['auth_fail_limit']
+    window = current_app.config['app']['auth_fail_window']
+    now = time()
+    for key in login_failure_keys(nick):
+        recent = [stamp for stamp in login_failures.get(key, ()) if now - stamp < window]
+        if recent:
+            login_failures[key] = recent
+        else:
+            login_failures.pop(key, None)
+        if len(recent) >= limit:
+            return True
+    return False
+
+
+def record_login_failure(nick: str) -> None:
+    now = time()
+    for key in login_failure_keys(nick):
+        login_failures.setdefault(key, []).append(now)
+    # Keep the in-memory table bounded when an attacker rotates IPs/nicknames.
+    if len(login_failures) > 10000:
+        window = current_app.config['app']['auth_fail_window']
+        for key in [k for k, stamps in login_failures.items() if not stamps or now - stamps[-1] >= window]:
+            login_failures.pop(key, None)
+
+
+def clear_login_failures(nick: str) -> None:
+    # A successful login proves ownership of the nickname, not of the IP.
+    # Keep the IP bucket intact so a guest login cannot reset brute-force
+    # protection for the admin phrase.
+    login_failures.pop(f'nick:{nick}', None)
+
+
+def pending_dir() -> str:
+    return path.abspath(path.join(current_app.config['res']['path'], PENDING_SUBDIR))
+
+
+def extension_of(name: str) -> str:
+    return path.splitext(name)[1]
+
+
+def mime_for_name(name: str) -> str:
+    '''Derive the served MIME type from the extension, never from the client.'''
+    return INLINE_MIME_BY_EXT.get(extension_of(name).lower(), 'application/octet-stream')
+
+
 def clean_user(name):
     item = online.pop(name)
+    for pending in item.get('files_pending', {}).values():
+        try:
+            remove(pending['path'])
+        except OSError:
+            pass
     if item['channel'] != 0:
         emit('leaving', {'target': name},
              to=item['channel'], namespace=item['namespace'])
@@ -113,25 +210,40 @@ def garbage_collect():
 @routes.errorhandler(422)
 @routes.errorhandler(400)
 def handle_error(err):
-    headers = err.data.get('headers', None)
-    messages = err.data.get('messages', ['Invalid request.'])
+    data = getattr(err, 'data', {}) or {}
+    headers = data.get('headers', None)
+    messages = data.get('messages', ['Invalid request.'])
     if headers:
         return jsonify({'errors': messages}), err.code, headers
     else:
         return jsonify({'errors': messages}), err.code
 
 
+@routes.errorhandler(413)
+def handle_too_large(err):
+    return jsonify({'errors': ['File too large.']}), 413
+
+
+# Tell the browser we're not in danger, WE ARE THE DANGER.
 @routes.after_app_request
 def set_security_headers(resp):
-    # style-src keeps 'unsafe-inline' because the bbcode [color] formatter
-    # emits style= attributes (values are whitelist-validated by the library).
-    # img-src data: is needed for the CAPTCHA data URI on the login page.
-    resp.headers['Content-Security-Policy'] = (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; media-src 'self'; font-src 'self'; "
-        "connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; "
-        "frame-ancestors 'none'"
-    )
+    if request.endpoint == 'routes.get_resource':
+        # User-supplied files are untrusted documents: give them an opaque
+        # origin and forbid every subresource.
+        resp.headers['Content-Security-Policy'] = "sandbox; default-src 'none'"
+        resp.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
+    else:
+        # style-src keeps 'unsafe-inline' because the bbcode [color] formatter
+        # emits style= attributes (values are whitelist-validated by the
+        # library). img-src data: is needed for the CAPTCHA data URI.
+        # connect-src keeps ws:/wss: because 'self' does not match WebSocket
+        # schemes in every browser; tightening it needs browser testing.
+        resp.headers['Content-Security-Policy'] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; media-src 'self'; font-src 'self'; "
+            "connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; "
+            "frame-src 'none'; frame-ancestors 'none'; form-action 'self'"
+        )
     resp.headers['X-Content-Type-Options'] = 'nosniff'
     resp.headers['Referrer-Policy'] = 'same-origin'
     resp.headers['X-Frame-Options'] = 'DENY'
@@ -182,14 +294,13 @@ def admin_required(f):
 
 @routes.route('/')
 def landing_page():
-    # get possible failure callback
-    failed = request.args.get('failed', default=None)
-    if failed:
-        failed = failed.replace('+', ' ')
+    # Only fixed, server-defined messages are rendered; the query string is
+    # used as a lookup key and never echoed back into the page.
+    failed = LOGIN_FAILURES.get(request.args.get('failed', default=''))
     # making captcha
     identifier = str(uuid.uuid4())
-    challenge = ''.join(random.choices(
-        current_app.config['runtime']['challenge_set'], k=current_app.config['captcha']['length']))
+    challenge = ''.join(secrets.choice(
+        current_app.config['runtime']['challenge_set']) for _ in range(current_app.config['captcha']['length']))
     push_candidate(identifier, challenge, time())
     image_captcha = ImageCaptcha()
     data = image_captcha.generate(challenge).read()
@@ -205,7 +316,7 @@ def landing_page():
 
 LOGIN_FORM = {
     'nick': fields.Str(required=True, validate=[validate.Length(min=3, max=16), validate.ContainsOnly(list(ascii_lowercase + ascii_uppercase + '0123456789_'))]),
-    'phrase': fields.Str(),
+    'phrase': fields.Str(load_default=''),
     'captcha': fields.Str(required=True),
     'identifier': fields.Str(required=True)
 }
@@ -214,42 +325,53 @@ LOGIN_FORM = {
 @routes.route('/auth', methods=['POST'])
 @use_args(LOGIN_FORM, location='form')
 def auth(form):
-    if form['phrase'] != current_app.config['app']['admin_phrase']:
-        if form['phrase'] != current_app.config['app']['user_phrase']:
-            return redirect('/?failed=Wrong+passphrase')
+    nick = form['nick']
+    if login_rate_limited(nick):
+        return redirect('/?failed=rate_limited')
 
-    if verify_candidate(form['identifier'], form['captcha'], time()):
-        garbage_collect()
-        if form['nick'] in online.keys():
-            return redirect('/?failed=User+exists')
-        token = str(uuid.uuid4())
-        is_admin = (form['phrase'] ==
-                    current_app.config['app']['admin_phrase'])
-        online[form['nick']] = dict(
-            token=token,
-            is_admin=is_admin,
-            last_heartbeat=time_milisecond(),
-            files_pending=dict(),
-            channel=0,
-            sid=None,
-            namespace=None,
-            is_uploading=False,
-            is_alive=False
-        )
-        current_app.logger.info(f'User {form['nick']} logged in.')
-        # Hand the credentials over through the page body instead of the URL,
-        # so the token never lands in browser history, referers or logs.
-        return render_template('handoff.jinja', nick=form['nick'], token=token)
-    return redirect('/?failed=CAPTCHA+failed')
+    # Verify (and therefore consume) the CAPTCHA *before* checking the
+    # passphrase. Otherwise a wrong passphrase returns without touching the
+    # challenge, letting an attacker brute-force the phrase with one CAPTCHA.
+    if not verify_candidate(form['identifier'], form['captcha'], time()):
+        return redirect('/?failed=captcha')
+
+    is_admin = phrase_matches(
+        form['phrase'], current_app.config['app']['admin_phrase'])
+    if not is_admin and not phrase_matches(form['phrase'], current_app.config['app']['user_phrase']):
+        record_login_failure(nick)
+        return redirect('/?failed=bad_phrase')
+
+    garbage_collect()
+    if nick in online.keys():
+        return redirect('/?failed=user_exists')
+    token = str(uuid.uuid4())
+    online[nick] = dict(
+        token=token,
+        is_admin=is_admin,
+        last_heartbeat=time_milisecond(),
+        files_pending=dict(),
+        channel=0,
+        sid=None,
+        namespace=None,
+        is_uploading=False,
+        is_alive=False
+    )
+    clear_login_failures(nick)
+    current_app.logger.info(f'User {nick} logged in.')
+    # Hand the credentials over through the page body instead of the URL,
+    # so the token never lands in browser history, referers or logs.
+    return render_template('handoff.jinja', nick=nick, token=token)
 
 
 @routes.route('/room-preview', methods=['POST', 'GET'])
 def room_preview():
-    if not current_app.config['DEBUG']:
+    # Now you need to explicitly opt-in room preview.
+    if not current_app.config['app'].get('enable_room_preview', False):
         return Response(status=404)
-    name = 'test_' + ''.join(random.choices(ascii_lowercase, k=5))
+    name = 'test_' + ''.join(secrets.choice(ascii_lowercase) for _ in range(5))
+    token = str(uuid.uuid4())
     online[name] = {
-        'token': 'test',
+        'token': token,
         'is_admin': True,
         'last_heartbeat': time_milisecond(),
         'files_pending': dict(),
@@ -259,7 +381,7 @@ def room_preview():
         'is_uploading': False,
         'is_alive': False,
     }
-    return render_template('handoff.jinja', nick=name, token='test')
+    return render_template('handoff.jinja', nick=name, token=token)
 
 
 @routes.route('/room')
@@ -307,67 +429,111 @@ def get_channels():
 @login_required
 def upload_cache():
     uploader = g.get('nick')
-    if online[uploader]['is_uploading']:
+    user = online.get(uploader)
+    if user is None:
+        return Response(status=401)
+    if user['is_uploading']:
         return Response(status=429)
-    # lock
-    online[uploader]['is_uploading'] = True
 
-    file = request.files.get("file", default=None)
-    if file is None:
-        online[uploader]['is_uploading'] = False
-        return Response(status=400)
+    # Serialize uploads per user, and always release the lock below.
+    user['is_uploading'] = True
+    staged_path = None
+    try:
+        file = request.files.get("file", default=None)
+        if file is None or not file.filename:
+            return Response(status=400)
 
-    name = file.filename
-    if name is None:
-        online[uploader]['is_uploading'] = False
-        return Response(status=400)
+        name = secure_filename(file.filename)
+        if not name:
+            return Response(status=400)
 
-    name = secure_filename(name)
-    mime = file.mimetype
-    binary = file.read()
-    if len(binary) > current_app.config['runtime']['SIZE_MAX_BYTE']:
-        online[uploader]['is_uploading'] = False
-        return Response(status=400)
-    id = str(uuid.uuid4())
-    online[uploader]['files_pending'].update({
-        id: (binary, name, mime)
-    })
-    online[uploader]['is_uploading'] = False
-    return {'uuid': id, 'file_name': name}
+        pending = user['files_pending']
+        if len(pending) >= current_app.config['res']['max_pending_files']:
+            return Response(status=429)
+        max_bytes = current_app.config['runtime']['PENDING_MAX_BYTE']
+        used = sum(item['size'] for item in pending.values())
+        if used >= max_bytes:
+            return Response(status=413)
+
+        size_limit = min(current_app.config['runtime']['SIZE_MAX_BYTE'], max_bytes - used)
+        resource_id = str(uuid.uuid4())
+        staged_path = path.join(pending_dir(), f'{resource_id}.part')
+
+        # Stream to disk with a hard cap: never read the whole upload into RAM.
+        written = 0
+        with open(staged_path, 'xb') as staged:
+            while True:
+                chunk = file.stream.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > size_limit:
+                    return Response(status=413)
+                staged.write(chunk)
+
+        pending[resource_id] = {
+            'name': name,
+            'mime': mime_for_name(name),
+            'size': written,
+            'path': staged_path,
+        }
+        staged_path = None  # ownership transferred to files_pending
+        return {'uuid': resource_id, 'file_name': name}
+    finally:
+        if staged_path is not None:
+            try:
+                remove(staged_path)
+            except OSError:
+                pass
+        user['is_uploading'] = False
 
 
 @routes.route('/submit_upload', methods=['POST'])
 @login_required
 def upload_submit():
-    user = g.get('nick')
+    user = online.get(g.get('nick'))
+    if user is None:
+        return Response(status=401)
+    pending = user['files_pending']
 
     recall = request.args.get('recall', default=None)
     submit = request.args.get('submit', default=None)
 
     if recall:
-        if recall not in online[user]['files_pending'].keys():
+        entry = pending.pop(recall, None)
+        if entry is None:
             return Response(status=400)
-        online[user]['files_pending'].pop(recall)
+        try:
+            remove(entry['path'])
+        except OSError as e:
+            current_app.logger.warning(f'Failed to remove staged upload {recall}: {e}')
         return Response(status=200)
 
     if submit:
-        if submit not in online[user]['files_pending'].keys():
+        entry = pending.pop(submit, None)
+        if entry is None:
             return Response(status=400)
-        binary, name, mime = online[user]['files_pending'].pop(submit)
 
-        # Write to disk
-        extension = path.splitext(name)[1]
-        file_path = path.abspath(
-            path.join(current_app.config['res']['path'], f'{submit}{extension}'))
-        with open(file_path, 'xb') as f:
-            f.write(binary)
-
-        # Write to DB
-        conn = get_db()
-        conn.execute(
-            'INSERT INTO RESOURCE (UUID, FILE_NAME, MIME_TYPE) VALUES (?, ?, ?);',
-            (submit, name, mime)
-        )
+        # The staged file already lives on disk; move it into place without
+        # ever loading the payload into memory.
+        extension = extension_of(entry['name'])
+        file_path = path.abspath(path.join(
+            current_app.config['res']['path'], f'{submit}{extension}'))
+        try:
+            replace(entry['path'], file_path)
+            conn = get_db()
+            conn.execute(
+                'INSERT INTO RESOURCE (UUID, FILE_NAME, MIME_TYPE) VALUES (?, ?, ?);',
+                (submit, entry['name'], entry['mime'])
+            )
+        except Exception as e:
+            current_app.logger.error(f'Failed to commit resource {submit}: {e}')
+            for candidate in (file_path, entry['path']):
+                try:
+                    remove(candidate)
+                except OSError:
+                    pass
+            return Response(status=500)
         return Response(status=200)
     return Response(status=400)
 
@@ -456,13 +622,13 @@ def get_fellows():
 def get_resource_meta(resource_id):
     conn = get_db()
     row = conn.execute(
-        'SELECT FILE_NAME, MIME_TYPE FROM RESOURCE WHERE IS_EXPIRED=0 AND UUID=?;', (resource_id, ))
+        'SELECT FILE_NAME FROM RESOURCE WHERE IS_EXPIRED=0 AND UUID=?;', (resource_id, ))
     row = row.fetchone()
     if not row:
         return Response(status=404)
     return {
         'filename': row[0],
-        'mime': row[1]
+        'mime': mime_for_name(row[0])
     }
 
 
@@ -470,29 +636,39 @@ def get_resource_meta(resource_id):
 def get_resource(resource_id):
     conn = get_db()
     row = conn.execute(
-        'SELECT FILE_NAME, MIME_TYPE FROM RESOURCE WHERE IS_EXPIRED=0 AND UUID=?;', (resource_id, ))
+        'SELECT FILE_NAME FROM RESOURCE WHERE IS_EXPIRED=0 AND UUID=?;', (resource_id, ))
     row = row.fetchone()
     if not row:
         return Response(status=404)
 
-    extension = path.splitext(row[0])[1]
+    name = row[0]
+    extension = extension_of(name)
     file_path = path.abspath(path.join(
         current_app.config['res']['path'],
         f'{resource_id}{extension}'
     ))
 
-    if file_path != '':
-        return send_file(file_path, mimetype=row[1], download_name=row[0])
+    if not path.isfile(file_path):
+        try:
+            conn.execute(
+                'UPDATE RESOURCE SET IS_EXPIRED=1 WHERE UUID=?;',
+                (resource_id, )
+            )
+        except Exception as e:
+            current_app.logger.error(
+                f'Error expiring missing resource {resource_id} with exception {e}')
+        return Response(status=404)
 
-    try:
-        conn.execute(
-            'UPDATE RESOURCE SET IS_EXPIRED=1 WHERE UUID=?;',
-            (resource_id, )
-        )
-    except Exception as e:
-        current_app.logger.error(
-            f'Error deleting resource {resource_id} with exception {e}')
-    return Response(status=404)
+    # Only a small media allowlist is rendered inline; every other upload is
+    # an attachment with an octet-stream type, so uploaded HTML/JS/SVG can
+    # never execute as a same-origin document.
+    mime = mime_for_name(name)
+    return send_file(
+        file_path,
+        mimetype=mime,
+        as_attachment=(mime == 'application/octet-stream'),
+        download_name=name,
+    )
 
 # --- ADMIN APIS ---
 

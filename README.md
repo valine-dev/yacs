@@ -17,6 +17,8 @@ Inspired by [LE-CHAT-PHP](https://github.com/DanWin/le-chat-php)
 
 ## Migrating from Older Versions (IMPORTANT)
 
+**Migrating from 0.3.x**
+
 If you are upgrading from YACS 0.3.x or earlier, your existing database and resource files may not be compatible with the new release. Use the `migrate` command to fix things up **before** starting the server:
 
 ```bash
@@ -30,6 +32,15 @@ $ uv run yacscript migrate --config config.toml
 The `migrate` command will fix the database schema as well as the resource naming. 
 
 It is safe to run `migrate` multiple times — if there is nothing to migrate, no changes will be made anyway.
+
+**Migrating from 0.4.0**
+
+We're currently introducing a lot of breaking update since 0.5.0 regarding certain security issues. Manual interventions are minimal but required. Check lastest `README.md`, especially the <a href="#configuration">configuration section</a>. 
+
+- Inline attachments are now controlled by an allowlist of extensions. Other file types are sanitized.
+- A strong admin passphrase is now required to start the server.
+- `/auth` is now rate limited.
+- `/room-preview` now requires explicit opt-in in config.
 
 ## Try It Out Right Now!
 
@@ -169,7 +180,7 @@ Consult <a href="docs/manual.md">User Manual</a> for guidance.
 
 ## Configuration
 
-The program comes with a built in config, so you might want to only write fields that you need to deviates from default. 
+You should at least set a unique `app.admin_phrase` (at least 8 characters, not among some of the well-known placeholder) to start the server!
 
 All possible fields are shown below.
 
@@ -184,11 +195,23 @@ ip = "0.0.0.0"
 port = 8080
 
 admin_phrase = "CHANGE_ME_ADMIN"
+# admin_phrase must be at least 8 characters long and must not be a
+# well-known/placeholder value ("admin", "password", "CHANGE_ME_ADMIN", ...).
+# The server refuses to start otherwise.
 # set user_phrase to empty will expose chatroom to the public
 user_phrase = "CHANGE_ME"
 
 log_level = "INFO"
 timeout = 5000 # in milisecond, use for heartbeat
+
+# Failed-login throttling, applied per IP and per nickname.
+# The counters are kept in memory and reset when the process restarts.
+auth_fail_limit = 20
+auth_fail_window = 300 # in seconds
+
+# Development only: lets /room-preview create an admin session without any
+# credentials. NEVER enable this on a public server.
+enable_room_preview = false
 
 # Set to true only when the app is behind a reverse proxy!
 # Make sure X-Forwarded-For and X-Forwarded-Host are properly set!
@@ -214,6 +237,10 @@ emoticons = [
 [res]
 path = "./resource" # Relative to project's root
 size_max = 1024 # In Megabytes
+
+# Per-user quota for files staged before they are attached to a message.
+max_pending_files = 10
+max_pending_mb = 0 # Total staged bytes per user, in Megabytes; 0 = 2 * size_max
 
 
 [captcha]

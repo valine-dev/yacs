@@ -35,7 +35,7 @@ INSERT INTO CHANNEL (NAME,ADMIN_ONLY)
 VALUES ('Default Channel', 0);'''
 
 CONFIG_DEFAULT = {
-    'DEBUG': True,
+    'DEBUG': False,
     'app': {
         'ip': '0.0.0.0',
         'port': 8080,
@@ -44,7 +44,10 @@ CONFIG_DEFAULT = {
         'log_level': 'INFO',
         'timeout': 5000,
         'proxy_fix': False,
-        'cors_allowed_origins': '*'
+        'cors_allowed_origins': '*',
+        'enable_room_preview': False,
+        'auth_fail_limit': 20,
+        'auth_fail_window': 300
     },
     'custom': {
         'title': 'The YACS',
@@ -53,7 +56,9 @@ CONFIG_DEFAULT = {
     },
     'res': {
         'path': './resource',
-        'size_max': 1024
+        'size_max': 1024,
+        'max_pending_files': 10,
+        'max_pending_mb': 0
     },
     'captcha': {
         'length': 4,

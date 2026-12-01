@@ -66,7 +66,7 @@ Then you hit the upload button ![](image-5.png) to upload file to the server. Th
 
 ![](image-6.png)
 
-At this stage, the file is not yet a permanent resource; it is temporarily cached in the server's memory, that’s why you can easily delete them before the message being sent.
+At this stage, the file is not yet a permanent resource; it is temporarily staged in a server-side upload directory, that’s why you can easily delete them before the message being sent.
 
 By clicking `Show Attachments`, you'll see the file you have uploaded.
 
@@ -80,7 +80,7 @@ By confirming, you'll soon be alerted by the pop-up saying it has been deleted.
 
 ![](image-9.png)
 
-Send your message with attachments. Attachments that are identified as images and videos will be able to embed in your message. Otherwise, a download link will be provided.
+Send your message with attachments. Attachments that are identified as images and videos will be able to embed in your message. Otherwise, a download link will be provided. Files whose extension is not a known image/video/audio type are always served as downloads (`application/octet-stream`), never as inline pages.
 
 > ATTENTION!
 > 
