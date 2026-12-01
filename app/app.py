@@ -108,7 +108,7 @@ def verify_candidate(identifier, challenge, time):
     return False
 
 
-# Rate limit
+# Rate limiter
 
 def phrase_matches(given, expected) -> bool:
     '''Constant-time passphrase comparison that also accepts non-ASCII text.'''
@@ -337,9 +337,16 @@ def auth(form):
 
     is_admin = phrase_matches(
         form['phrase'], current_app.config['app']['admin_phrase'])
-    if not is_admin and not phrase_matches(form['phrase'], current_app.config['app']['user_phrase']):
-        record_login_failure(nick)
-        return redirect('/?failed=bad_phrase')
+    if not is_admin:
+        reserved_phrase = current_app.config['reserved'].get(nick)
+        if reserved_phrase is not None:
+            authorized = phrase_matches(form['phrase'], reserved_phrase)
+        else:
+            authorized = phrase_matches(
+                form['phrase'], current_app.config['app']['user_phrase'])
+        if not authorized:
+            record_login_failure(nick)
+            return redirect('/?failed=bad_phrase')
 
     garbage_collect()
     if nick in online.keys():

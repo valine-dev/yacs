@@ -2,6 +2,7 @@ from .app import (routes, MessageNamespace, garbage_collect,
                   MAX_UPLOAD_OVERHEAD, PENDING_SUBDIR)
 from copy import deepcopy
 from os import makedirs, path, listdir, remove, rename
+import re
 import click
 from flask import Flask
 from .definitions import CONFIG_DEFAULT
@@ -25,6 +26,9 @@ WEAK_ADMIN_PHRASES = frozenset({
     'admin', 'administrator', 'password', 'passphrase', 'secret',
     'changeme', 'change_me', 'change_me_admin', 'letmein', 'yacs', '12345678',
 })
+# Same nickname grammar as LOGIN_FORM in app.py (3-16 ASCII letters, digits
+# or underscores). A reserved key that fails it could never be used to log in.
+RESERVED_NICK_RE = re.compile(r'[A-Za-z0-9_]{3,16}')
 
 
 def _require_int(value, name: str, minimum: int) -> None:
@@ -39,10 +43,11 @@ def _validate_config(app) -> None:
     res_cfg = cfg.get('res')
     captcha_cfg = cfg.get('captcha')
     db_cfg = cfg.get('db')
+    reserved_cfg = cfg.get('reserved')
     if not all(isinstance(section, dict)
-               for section in (app_cfg, res_cfg, captcha_cfg, db_cfg)):
+               for section in (app_cfg, res_cfg, captcha_cfg, db_cfg, reserved_cfg)):
         raise RuntimeError(
-            'Malformed configuration: [app], [res], [captcha] and [db] must be tables.')
+            'Malformed configuration: [app], [res], [captcha], [db] and [reserved] must be tables.')
 
     admin_phrase = app_cfg.get('admin_phrase')
     user_phrase = app_cfg.get('user_phrase')
@@ -71,6 +76,19 @@ def _validate_config(app) -> None:
         raise RuntimeError('res.path must be a non-empty string.')
     if not isinstance(db_cfg.get('path'), str) or not db_cfg['path']:
         raise RuntimeError('db.path must be a non-empty string.')
+
+    for nick, phrase in reserved_cfg.items():
+        if not isinstance(nick, str) or not RESERVED_NICK_RE.fullmatch(nick):
+            raise RuntimeError(
+                f'reserved nickname {nick!r} is invalid: '
+                'use 3-16 letters, digits or underscores.')
+        if not isinstance(phrase, str) or not phrase:
+            raise RuntimeError(
+                f'reserved passphrase for {nick!r} must be a non-empty string.')
+        if phrase == user_phrase:
+            raise RuntimeError(
+                f'reserved passphrase for {nick!r} must differ from app.user_phrase, '
+                'otherwise anyone with the shared phrase can take the name.')
 
     captcha_length = captcha_cfg.get('length')
     _require_int(captcha_length, 'captcha.length', 1)

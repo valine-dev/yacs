@@ -70,6 +70,7 @@ CONFIG_DEFAULT = {
             'uppercase': False,
         }
     },
+    'reserved': {},
     'db': {
         'path': './yacs.db'
     }

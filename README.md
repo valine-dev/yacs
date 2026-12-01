@@ -254,6 +254,12 @@ numbers = false
 lowercase = true
 uppercase = false
 
+[reserved]
+# Having regulars? Don't want your name get stolen? Reserve your name right now! It's free!
+# A reserved nickname only accepts its own passphrase (or the admin phrase), so
+# the shared user_phrase cannot be used to take it. Nicknames are case-sensitive.
+"User01" = "their_passphrase"
+
 [db]
 path = "./yacs.db"
 ```
